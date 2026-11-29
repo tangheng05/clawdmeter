@@ -109,6 +109,7 @@ final class AppModel {
     @ObservationIgnored private var fetchedLimits: RateLimits?
     @ObservationIgnored private var lastFetch: Date?
     @ObservationIgnored private var fetchTimer: Timer?
+    @ObservationIgnored private var syncTimer: Timer?
     @ObservationIgnored private var accountFileModified: Date?
     @ObservationIgnored private lazy var spendIndex = SpendIndex(paths: paths)
     @ObservationIgnored private var spendRefreshing = false
@@ -165,6 +166,10 @@ final class AppModel {
         // Catches usage from claude.ai and other devices, which nothing on this Mac reports.
         fetchTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.fetchLimitsIfDue() }
+        }
+        // Saved logins go stale (and sign every session out) if they miss a renewal.
+        syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncAccounts() }
         }
         watchScreenSharing()
         updater.start()
@@ -269,7 +274,7 @@ final class AppModel {
             case .success(let change?):
                 // Blocks for a minute, so it gets its own thread.
                 Thread.detachNewThread { [weak self] in
-                    switcher.guardSwitch(change)
+                    switcher.guardSwitch(change, owner: TokenOwner.lookup)
                     DispatchQueue.main.async { self?.refreshAccounts() }
                 }
             }
@@ -277,6 +282,15 @@ final class AppModel {
             lastFetch = nil
             reload()
             refreshAccounts()
+        }
+    }
+
+    private func syncAccounts() {
+        guard accountsSupported, accountBusy == nil, !savedAccounts.isEmpty else { return }
+        let switcher = switcher
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) { try? switcher.sync(owner: TokenOwner.lookup) }.value
+            if outcome == .restored { self?.refreshAccounts() }
         }
     }
 

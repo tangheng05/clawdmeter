@@ -89,16 +89,44 @@ public final class AccountSwitcher: @unchecked Sendable {
         lock.withLock { generation += 1 }
     }
 
+    public enum SyncOutcome: Equatable, Sendable { case unchanged, saved, restored }
+
+    /// Copies a renewed login into its saved copy, so that copy's single-use refresh token never goes stale.
+    /// Claude Code labels a renewal with the account already in the Keychain, even when a session left
+    /// open across a switch renewed the old one, so `owner` asks Anthropic whose tokens they really are.
+    public func sync(owner: (String) -> String?) throws -> SyncOutcome {
+        guard let seen = lock.withLock({ credentials() }),
+              let saved = secrets.read(service: Self.savedService, account: seen.key),
+              let savedOauth = JSONText.value(of: "claudeAiOauth", in: saved), savedOauth != seen.oauth else {
+            return .unchanged
+        }
+        let renewed = Self.refreshToken(in: savedOauth) != seen.refreshToken
+        guard let ownerKey = renewed ? owner(seen.accessToken) : seen.key else { return .unchanged }
+        return try lock.withLock {
+            guard let current = credentials(), current.data == seen.data else { return .unchanged }
+            if ownerKey == current.key {
+                try updateSaved(current)
+                return .saved
+            }
+            guard loadIndex().contains(where: { $0.key == ownerKey }),
+                  let theirs = secrets.read(service: Self.savedService, account: ownerKey),
+                  let relabelled = Self.relabel(current.oauth, as: ownerKey),
+                  let updated = JSONText.replacing("claudeAiOauth", in: theirs, with: relabelled),
+                  let mine = secrets.read(service: Self.savedService, account: current.key),
+                  let chosen = JSONText.value(of: "claudeAiOauth", in: mine) else { return .unchanged }
+            try secrets.write(updated, service: Self.savedService, account: ownerKey)
+            try apply(oauth: chosen, account: nil, over: current)
+            return .restored
+        }
+    }
+
     /// Puts the chosen login back when a session renews the one it replaced and writes that back.
     /// A change that also moved the account file is deliberate (`/login`, the CLI) and stays.
+    /// Renewals of the chosen account are saved by `sync`, which checks whose they are.
     public func reapplyIfReverted(_ change: AccountChange) throws -> Bool {
         try lock.withLock {
             guard change.generation == generation else { throw CancellationError() }
-            guard let current = credentials() else { return false }
-            if current.key == change.key {
-                try updateSaved(current)
-                return false
-            }
+            guard let current = credentials(), current.key != change.key else { return false }
             guard current.key == change.previous, configKey() == change.key,
                   let saved = secrets.read(service: Self.savedService, account: change.key),
                   let oauth = JSONText.value(of: "claudeAiOauth", in: saved) else { return false }
@@ -112,11 +140,12 @@ public final class AccountSwitcher: @unchecked Sendable {
     /// Blocks while it watches; returns how many times it put the login back.
     @discardableResult
     public func guardSwitch(_ change: AccountChange, for duration: TimeInterval = 60, every interval: TimeInterval = 5,
-                            maxReapplies: Int = 3) -> Int {
+                            maxReapplies: Int = 3, owner: ((String) -> String?)? = nil) -> Int {
         let end = Date.now.addingTimeInterval(duration)
         var reapplied = 0
         while Date.now < end, reapplied < maxReapplies {
             do {
+                if let owner, try sync(owner: owner) == .restored { reapplied += 1 }
                 if try reapplyIfReverted(change) { reapplied += 1 }
             } catch is CancellationError {
                 break
@@ -222,6 +251,20 @@ public final class AccountSwitcher: @unchecked Sendable {
         /// `claudeAiOauth` exactly as Claude Code wrote it.
         let oauth: Data
         let key: String
+        let accessToken: String
+        let refreshToken: String
+    }
+
+    private static func refreshToken(in oauth: Data) -> String? {
+        ((try? JSONSerialization.jsonObject(with: oauth)) as? [String: Any])?["refreshToken"] as? String
+    }
+
+    private static func relabel(_ oauth: Data, as key: String) -> Data? {
+        guard var json = (try? JSONSerialization.jsonObject(with: oauth)) as? [String: Any],
+              let colon = key.firstIndex(of: ":") else { return nil }
+        json["accountUuid"] = String(key[..<colon])
+        json["organizationUuid"] = String(key[key.index(after: colon)...])
+        return try? JSONSerialization.data(withJSONObject: json)
     }
 
     /// Nil unless it's the plain JSON format this was built against.
@@ -234,7 +277,7 @@ public final class AccountSwitcher: @unchecked Sendable {
               let account = oauth["accountUuid"] as? String, !account.isEmpty,
               let raw = JSONText.value(of: "claudeAiOauth", in: data) else { return nil }
         let organization = oauth["organizationUuid"] as? String ?? ""
-        return Credentials(data: data, oauth: raw, key: "\(account):\(organization)")
+        return Credentials(data: data, oauth: raw, key: "\(account):\(organization)", accessToken: access, refreshToken: refresh)
     }
 
     private func configOAuthAccount() -> (raw: Data, parsed: [String: Any])? {

@@ -93,7 +93,7 @@ case "accounts":
         do { change = try switcher.switchTo(matches[0].key) } catch { fail(error.localizedDescription) }
         guard let change else { break }
         FileHandle.standardError.write(Data("Switched. Watching for a minute in case a running session writes the old login back…\n".utf8))
-        let reapplied = switcher.guardSwitch(change)
+        let reapplied = switcher.guardSwitch(change, owner: TokenOwner.lookup)
         if reapplied > 0 { FileHandle.standardError.write(Data("Put it back \(reapplied) time(s) after a renewal.\n".utf8)) }
     default:
         fail("usage: clawdmeter accounts [save | switch <email or key>]")

@@ -153,10 +153,49 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
         try signInBoth()
         let change = try #require(try switcher.switchTo("A:org"))
         try renew("A", refresh: "r5")
+        #expect(try switcher.sync(owner: { _ in "A:org" }) == .saved)
         #expect(try !switcher.reapplyIfReverted(change))
         try renew("B", refresh: "r2")
         #expect(try switcher.reapplyIfReverted(change))
         #expect(refreshToken == "r5-A")
+    }
+
+    func saved(_ key: String) -> [String: Any]? {
+        let blob = secrets.read(service: AccountSwitcher.savedService, account: key) ?? Data()
+        return ((try? JSONSerialization.jsonObject(with: blob)) as? [String: Any])?["claudeAiOauth"] as? [String: Any]
+    }
+
+    @Test func syncSavesARenewalRightAway() throws {
+        try signInBoth()
+        try renew("B", refresh: "r7")
+        #expect(try switcher.sync(owner: { _ in "B:org" }) == .saved)
+        #expect(saved("B:org")?["refreshToken"] as? String == "r7-B")
+        #expect(try switcher.sync(owner: { _ in Issue.record("no lookup needed"); return nil }) == .unchanged)
+    }
+
+    @Test func syncFilesAStaleSessionsRenewalUnderItsRealAccount() throws {
+        try signInBoth()
+        _ = try #require(try switcher.switchTo("A:org"))
+        // A session still on B renews it, and Claude Code keeps A's label on the result.
+        try renew("A", refresh: "r9")
+        var item = self.item
+        var stale = oauth("A", refresh: "r9")
+        stale["accessToken"] = "a-B"
+        item["claudeAiOauth"] = stale
+        secrets.items["\(AccountSwitcher.claudeService)|u"] = try JSONSerialization.data(withJSONObject: item)
+
+        #expect(try switcher.sync(owner: { $0 == "a-B" ? "B:org" : "A:org" }) == .restored)
+        #expect(saved("B:org")?["refreshToken"] as? String == "r9-A")
+        #expect(saved("B:org")?["accountUuid"] as? String == "B")
+        #expect(refreshToken == "r-A")
+        #expect(saved("A:org")?["refreshToken"] as? String == "r-A")
+    }
+
+    @Test func syncWaitsWhenItCantTellWhoseItIs() throws {
+        try signInBoth()
+        try renew("B", refresh: "r7")
+        #expect(try switcher.sync(owner: { _ in nil }) == .unchanged)
+        #expect(saved("B:org")?["refreshToken"] as? String == "r-B")
     }
 
     @Test func guardKeepsGoingAfterAFailedWrite() throws {

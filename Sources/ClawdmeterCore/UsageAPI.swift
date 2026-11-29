@@ -61,3 +61,28 @@ public enum UsageAPI {
         return process.terminationStatus == 0 ? data : nil
     }
 }
+
+/// Asks Anthropic which account an access token belongs to, as an `AccountSwitcher` key.
+public enum TokenOwner {
+    static let endpoint = URL(string: "https://api.anthropic.com/api/oauth/profile")!
+
+    public static func lookup(_ accessToken: String) -> String? {
+        var request = URLRequest(url: endpoint, timeoutInterval: 15)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var body: Data?
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200 { body = data }
+            done.signal()
+        }.resume()
+        done.wait()
+        return body.flatMap(key(fromProfile:))
+    }
+
+    static func key(fromProfile data: Data) -> String? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let account = (json["account"] as? [String: Any])?["uuid"] as? String else { return nil }
+        return "\(account):\((json["organization"] as? [String: Any])?["uuid"] as? String ?? "")"
+    }
+}
