@@ -66,14 +66,21 @@ public enum StatuslineHandler {
         }
         if let place { head.append(place) }
 
-        var parts = [head.joined(separator: dim(" │ "))]
+        var meters: [String] = []
         let limits = json["rate_limits"] as? [String: Any]
         for (key, label) in [("five_hour", "5h"), ("seven_day", "wk")] {
             if let used = ((limits?[key] as? [String: Any])?["used_percentage"] as? NSNumber)?.doubleValue {
-                parts.append(used >= 70 ? paint("\(label) \(percent(used))%", used) : dim("\(label) \(percent(used))%"))
+                let value = used >= 70 ? paint("\(percent(used))%", used) : "\(percent(used))%"
+                meters.append("\(dim(label)) \(paint(pie(used), used)) \(value)")
             }
         }
-        return parts.filter { !$0.isEmpty }.joined(separator: dim(" · "))
+        if !meters.isEmpty { head.append(meters.joined(separator: "  ")) }
+        return head.joined(separator: dim(" │ "))
+    }
+
+    static func pie(_ used: Double) -> String {
+        let slices = ["○", "◔", "◑", "◕", "●"]
+        return slices[min(4, max(0, Int((used / 25).rounded())))]
     }
 
     static func bar(_ used: Double, width: Int = 10) -> String {

@@ -50,7 +50,7 @@ import Testing
         let dir = try TempDir()
         let out = StatuslineHandler.handle(input: Data(payload.utf8), paths: dir.paths, now: now,
                                            runPrevious: { _, _ in Issue.record("should not run"); return nil })
-        #expect(plain(out) == "Opus │ proj · 5h 42% · wk 17%")
+        #expect(plain(out) == "Opus │ proj │ 5h ◑ 42%  wk ◔ 17%")
         let limits = try #require(LimitsReader.read(dir.paths))
         #expect(limits.fiveHour?.usedPercentage == 42)
         #expect(limits.updatedAt == now)
@@ -72,9 +72,9 @@ import Testing
             "context_window": ["used_percentage": 66.4],
             "rate_limits": ["five_hour": ["used_percentage": 22], "seven_day": ["used_percentage": 93]],
         ])
-        #expect(plain(line) == "Sonnet 5.5 │ ex ███████░░░ 66% · 5h 22% · wk 93%")
+        #expect(plain(line) == "Sonnet 5.5 │ ex ███████░░░ 66% │ 5h ◔ 22%  wk ● 93%")
         #expect(line.contains("\u{1B}[32m66%"))
-        #expect(line.contains("\u{1B}[31mwk 93%"))
+        #expect(line.contains("\u{1B}[31m93%"))
     }
 
     private func plain(_ s: String) -> String {
