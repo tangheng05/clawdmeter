@@ -56,16 +56,41 @@ public enum StatuslineHandler {
     }
 
     static func compactLine(_ json: [String: Any]) -> String {
-        var parts: [String] = []
-        if let model = (json["model"] as? [String: Any])?["display_name"] as? String { parts.append(model) }
+        var head: [String] = []
+        if let model = (json["model"] as? [String: Any])?["display_name"] as? String { head.append(model) }
         let dir = ((json["workspace"] as? [String: Any])?["current_dir"] as? String) ?? json["cwd"] as? String
-        if let dir { parts.append(URL(fileURLWithPath: dir).lastPathComponent) }
+        var place = dir.map { URL(fileURLWithPath: $0).lastPathComponent }
+        if let used = ((json["context_window"] as? [String: Any])?["used_percentage"] as? NSNumber)?.doubleValue {
+            let gauge = bar(used) + " " + paint("\(percent(used))%", used)
+            place = place.map { "\($0) \(gauge)" } ?? gauge
+        }
+        if let place { head.append(place) }
+
+        var parts = [head.joined(separator: dim(" │ "))]
         let limits = json["rate_limits"] as? [String: Any]
         for (key, label) in [("five_hour", "5h"), ("seven_day", "wk")] {
-            if let used = (limits?[key] as? [String: Any])?["used_percentage"] as? Double {
-                parts.append("\(label) \(Int(used.rounded(.down)))%")
+            if let used = ((limits?[key] as? [String: Any])?["used_percentage"] as? NSNumber)?.doubleValue {
+                parts.append(used >= 70 ? paint("\(label) \(percent(used))%", used) : dim("\(label) \(percent(used))%"))
             }
         }
-        return parts.joined(separator: " · ")
+        return parts.filter { !$0.isEmpty }.joined(separator: dim(" · "))
+    }
+
+    static func bar(_ used: Double, width: Int = 10) -> String {
+        let filled = min(width, max(0, Int((used / 100 * Double(width)).rounded())))
+        return paint(String(repeating: "█", count: filled), used) + dim(String(repeating: "░", count: width - filled))
+    }
+
+    private static func percent(_ used: Double) -> Int { Int(used.rounded(.down)) }
+
+    /// Same thresholds as the menu bar: amber at 70%, red at 90%.
+    private static func paint(_ text: String, _ used: Double) -> String {
+        guard !text.isEmpty else { return "" }
+        let code = used >= 90 ? "31" : used >= 70 ? "33" : "32"
+        return "\u{1B}[\(code)m\(text)\u{1B}[0m"
+    }
+
+    private static func dim(_ text: String) -> String {
+        text.isEmpty ? "" : "\u{1B}[2m\(text)\u{1B}[0m"
     }
 }
