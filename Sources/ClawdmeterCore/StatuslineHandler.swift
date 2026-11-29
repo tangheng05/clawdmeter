@@ -85,7 +85,7 @@ public enum StatuslineHandler {
 
     static func bar(_ used: Double, width: Int = 10) -> String {
         let filled = min(width, max(0, Int((used / 100 * Double(width)).rounded())))
-        return paint(String(repeating: "■", count: filled), used) + dim(String(repeating: "⣿", count: width - filled))
+        return paint(String(repeating: "■", count: filled), used) + dim(String(repeating: "⠿", count: width - filled))
     }
 
     private static func percent(_ used: Double) -> Int { Int(used.rounded(.down)) }

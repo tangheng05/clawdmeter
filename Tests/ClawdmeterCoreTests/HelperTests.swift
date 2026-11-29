@@ -72,7 +72,7 @@ import Testing
             "context_window": ["used_percentage": 66.4],
             "rate_limits": ["five_hour": ["used_percentage": 22], "seven_day": ["used_percentage": 93]],
         ])
-        #expect(plain(line) == "Sonnet 5.5 │ ex ■■■■■■■⣿⣿⣿ 66% │ 5h ◔ 22%  wk ● 93%")
+        #expect(plain(line) == "Sonnet 5.5 │ ex ■■■■■■■⠿⠿⠿ 66% │ 5h ◔ 22%  wk ● 93%")
         #expect(line.contains("\u{1B}[32m66%"))
         #expect(line.contains("\u{1B}[31m93%"))
     }
