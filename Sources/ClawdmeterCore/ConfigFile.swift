@@ -59,6 +59,17 @@ enum JSONText {
         return valueRange(of: key, in: bytes).map { Data(bytes[$0]) }
     }
 
+    /// `replacing`, but adds the key when the object doesn't have it.
+    static func setting(_ key: String, in data: Data, to value: Data) -> Data? {
+        if let replaced = replacing(key, in: data, with: value) { return replaced }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], object[key] == nil,
+              let brace = data.firstIndex(of: UInt8(ascii: "{")) else { return nil }
+        var result = data
+        let entry = Data("\"\(key)\":".utf8) + value + Data((object.isEmpty ? "" : ",").utf8)
+        result.insert(contentsOf: entry, at: data.index(after: brace))
+        return (try? JSONSerialization.jsonObject(with: result)) is [String: Any] ? result : nil
+    }
+
     /// Nil when the key isn't there or the result wouldn't parse.
     static func replacing(_ key: String, in data: Data, with value: Data) -> Data? {
         var bytes = [UInt8](data)
@@ -80,7 +91,7 @@ enum ConfigFile {
         let held = try acquire(lock, timeout: lockTimeout)
         defer { if inode(lock) == held { try? FileManager.default.removeItem(at: lock) } }
         guard let current = try? Data(contentsOf: file),
-              let updated = JSONText.replacing("oauthAccount", in: current, with: account) else {
+              let updated = JSONText.setting("oauthAccount", in: current, to: account) else {
             throw SwitchError.writeFailed("Claude Code's account file couldn't be read.")
         }
         let temp = file.deletingLastPathComponent().appending(path: ".\(file.lastPathComponent).clawdmeter-\(UUID().uuidString)")

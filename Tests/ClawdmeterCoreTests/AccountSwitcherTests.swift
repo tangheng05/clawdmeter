@@ -103,10 +103,38 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
         let writes = secrets.writes
         secrets.items["\(AccountSwitcher.claudeService)|u"] = Data("sealed:abc".utf8)
         #expect(throws: SwitchError.unrecognizedCredentials) { try switcher.switchTo("A:org") }
-        secrets.items["\(AccountSwitcher.claudeService)|u"] = try JSONSerialization.data(
-            withJSONObject: ["claudeAiOauth": ["accessToken": "x", "accountUuid": "B"]])
-        #expect(throws: SwitchError.unrecognizedCredentials) { try switcher.switchTo("A:org") }
         #expect(secrets.writes == writes)
+    }
+
+    @Test(arguments: [
+        #"{"mcpOAuth":{}}"#,
+        #"{"claudeAiOauth":{"accessToken":"","refreshToken":"","accountUuid":"B"},"mcpOAuth":{}}"#,
+        nil,
+    ]) func switchesAwayFromADeadLogin(left: String?) throws {
+        try signInBoth()
+        secrets.items["\(AccountSwitcher.claudeService)|u"] = left.map { Data($0.utf8) }
+        #expect(switcher.canSwitch)
+        try switcher.switchTo("A:org")
+        #expect(switcher.activeKey() == "A:org")
+        #expect((item["mcpOAuth"] != nil) == (left != nil))
+    }
+
+    @Test func switchesWhenTheAccountFileLostItsAccount() throws {
+        try signInBoth()
+        secrets.items["\(AccountSwitcher.claudeService)|u"] = nil
+        try Data(#"{"numStartups":7}"#.utf8).write(to: dir.paths.accountFile)
+        try switcher.switchTo("A:org")
+        #expect((config["oauthAccount"] as? [String: Any])?["accountUuid"] as? String == "A")
+        #expect(config["numStartups"] as? Int == 7)
+    }
+
+    @Test func savedCopyIsStoredOnOneLine() throws {
+        try signInBoth()
+        try Data("{\n  \"oauthAccount\": {\n    \"accountUuid\": \"B\",\n    \"organizationUuid\": \"org\"\n  }\n}".utf8)
+            .write(to: dir.paths.accountFile)
+        try switcher.saveActive()
+        let saved = try #require(secrets.read(service: AccountSwitcher.savedService, account: "B:org"))
+        #expect(!saved.contains(UInt8(ascii: "\n")))
     }
 
     @Test func lockedConfigRollsBackKeychain() throws {
@@ -337,6 +365,15 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
 }
 
 @Suite struct SecurityCLITests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYCHAIN_TESTS"] != nil))
+    func writesAValueTooLongForStdin() throws {
+        let cli = SecurityCLI(), service = "Clawdmeter-test-\(UUID().uuidString)"
+        defer { cli.delete(service: service, account: "u") }
+        let value = Data("{\"a\":\"\(String(repeating: "x", count: 6000))\"}".utf8)
+        try cli.write(value, service: service, account: "u")
+        #expect(cli.read(service: service, account: "u") == value)
+    }
+
     @Test func writesPlainValuesQuotedAndOthersAsHex() {
         let plain = SecurityCLI.command(for: Data(#"{"a":"q\"x","b":"Tăng"}"#.utf8), service: "S v", account: "u")
         #expect(plain == "add-generic-password -U -a \"u\" -s \"S v\" -w \"{\\\"a\\\":\\\"q\\\\\\\"x\\\",\\\"b\\\":\\\"Tăng\\\"}\"\n")

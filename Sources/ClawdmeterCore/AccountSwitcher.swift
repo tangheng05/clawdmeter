@@ -57,7 +57,9 @@ public final class AccountSwitcher: @unchecked Sendable {
         return user.isEmpty ? NSUserName() : user
     }
 
-    public var isSupported: Bool { paths.isDefault && activeKey() != nil }
+    public var isSupported: Bool { paths.isDefault && canSwitch }
+
+    var canSwitch: Bool { activeKey() != nil || (isSignedOut() && !saved().isEmpty) }
 
     public func saved() -> [SavedLogin] {
         lock.withLock { loadIndex() }
@@ -115,7 +117,7 @@ public final class AccountSwitcher: @unchecked Sendable {
                   let mine = secrets.read(service: Self.savedService, account: current.key),
                   let chosen = JSONText.value(of: "claudeAiOauth", in: mine) else { return .unchanged }
             try secrets.write(updated, service: Self.savedService, account: ownerKey)
-            try apply(oauth: chosen, account: nil, over: current)
+            try apply(oauth: chosen, account: nil, over: current.data)
             return .restored
         }
     }
@@ -132,7 +134,7 @@ public final class AccountSwitcher: @unchecked Sendable {
                   let oauth = JSONText.value(of: "claudeAiOauth", in: saved) else { return false }
             // The old refresh token is spent, so keep the renewed one.
             try updateSaved(current)
-            try apply(oauth: oauth, account: nil, over: current)
+            try apply(oauth: oauth, account: nil, over: current.data)
             return true
         }
     }
@@ -176,30 +178,39 @@ public final class AccountSwitcher: @unchecked Sendable {
               let saved = secrets.read(service: Self.savedService, account: key),
               let oauth = JSONText.value(of: "claudeAiOauth", in: saved),
               let account = JSONText.value(of: "oauthAccount", in: saved) else { throw SwitchError.notSaved }
-        guard let current = credentials() else { throw SwitchError.unrecognizedCredentials }
-        if current.key == key { return nil }
-        // Its newest refresh token must be kept before the item is overwritten.
-        if try saveActiveLocked() == nil {
-            guard try updateSaved(current) else { throw SwitchError.busy }
+        let current = credentials()
+        if let current {
+            if current.key == key { return nil }
+            // Its newest refresh token must be kept before the item is overwritten.
+            if try saveActiveLocked() == nil {
+                guard try updateSaved(current) else { throw SwitchError.busy }
+            }
+        } else if !isSignedOut() {
+            throw SwitchError.unrecognizedCredentials
         }
-        try apply(oauth: oauth, account: account, over: current)
+        try apply(oauth: oauth, account: account,
+                  over: current?.data ?? secrets.read(service: Self.claudeService, account: user))
         generation += 1
-        return AccountChange(key: key, previous: current.key, generation: generation)
+        return AccountChange(key: key, previous: current?.key ?? "", generation: generation)
     }
 
     /// Writes only if the item is still what was read, and rolls back only its own write.
-    private func apply(oauth: Data, account: Data?, over current: Credentials) throws {
-        guard let item = JSONText.replacing("claudeAiOauth", in: current.data, with: oauth) else {
+    private func apply(oauth: Data, account: Data?, over current: Data?) throws {
+        guard let item = JSONText.setting("claudeAiOauth", in: current ?? Data("{}".utf8), to: oauth) else {
             throw SwitchError.unrecognizedCredentials
         }
-        guard secrets.read(service: Self.claudeService, account: user) == current.data else { throw SwitchError.busy }
+        guard secrets.read(service: Self.claudeService, account: user) == current else { throw SwitchError.busy }
         try secrets.write(item, service: Self.claudeService, account: user)
         guard let account else { return }
         do {
             try ConfigFile.replaceOAuthAccount(account, in: paths.accountFile, lockTimeout: lockTimeout)
         } catch {
             if secrets.read(service: Self.claudeService, account: user) == item {
-                try? secrets.write(current.data, service: Self.claudeService, account: user)
+                if let current {
+                    try? secrets.write(current, service: Self.claudeService, account: user)
+                } else {
+                    secrets.delete(service: Self.claudeService, account: user)
+                }
             }
             throw error
         }
@@ -229,6 +240,8 @@ public final class AccountSwitcher: @unchecked Sendable {
               Self.key(config) == current.key else { return nil }
         var blob = Data(#"{"claudeAiOauth":"#.utf8)
         blob += current.oauth + Data(#","oauthAccount":"#.utf8) + config.raw + Data("}".utf8)
+        // One line is stored as text, half the size of the hex a multi-line value needs.
+        blob.removeAll { $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }
         if secrets.read(service: Self.savedService, account: current.key) != blob {
             try secrets.write(blob, service: Self.savedService, account: current.key)
         }
@@ -278,6 +291,14 @@ public final class AccountSwitcher: @unchecked Sendable {
               let raw = JSONText.value(of: "claudeAiOauth", in: data) else { return nil }
         let organization = oauth["organizationUuid"] as? String ?? ""
         return Credentials(data: data, oauth: raw, key: "\(account):\(organization)", accessToken: access, refreshToken: refresh)
+    }
+
+    /// No item, or one whose login Claude Code dropped after it expired or on `/logout`.
+    private func isSignedOut() -> Bool {
+        guard let data = secrets.read(service: Self.claudeService, account: user) else { return true }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        let oauth = json["claudeAiOauth"] as? [String: Any]
+        return ["accessToken", "refreshToken"].contains { (oauth?[$0] as? String ?? "").isEmpty }
     }
 
     private func configOAuthAccount() -> (raw: Data, parsed: [String: Any])? {

@@ -67,7 +67,7 @@ struct PopoverView: View {
                 }
             }
             Spacer(minLength: 8)
-            if let plan = model.plan {
+            if let plan = model.plan ?? (model.accountsSupported ? "Accounts" : nil) {
                 PlanBadge(plan: plan, expanded: model.accountExpanded && canShowAccount, canExpand: canShowAccount) {
                     model.accountExpanded.toggle()
                 }
@@ -78,7 +78,9 @@ struct PopoverView: View {
     }
 
     /// Never while the screen is shared with usage hidden, so an email can't end up in a meeting.
-    private var canShowAccount: Bool { model.accountEmail != nil && !model.screenShared }
+    private var canShowAccount: Bool {
+        (model.accountEmail != nil || model.accountsSupported) && !model.screenShared
+    }
 
     private var showsAccountList: Bool { model.accountExpanded && canShowAccount && model.accountsSupported }
 

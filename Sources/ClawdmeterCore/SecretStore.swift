@@ -25,11 +25,13 @@ public struct SecurityCLI: SecretStore {
     }
 
     public func write(_ data: Data, service: String, account: String) throws {
-        // Never as arguments: other processes can read those.
-        guard let line = Self.command(for: data, service: service, account: account) else {
-            throw SwitchError.writeFailed("Claude Code's login is too large for Clawdmeter to switch.")
+        if let line = Self.command(for: data, service: service, account: account) {
+            _ = Self.run(["-i"], input: Data(line.utf8))
+        } else {
+            // Other processes can read arguments, so only when stdin can't take it. Claude Code does the same.
+            let hex = data.map { String(format: "%02x", $0) }.joined()
+            _ = Self.run(["add-generic-password", "-U", "-a", account, "-s", service, "-X", hex])
         }
-        _ = Self.run(["-i"], input: Data(line.utf8))
         guard read(service: service, account: account) == data else {
             throw SwitchError.writeFailed("The Keychain didn't accept the change.")
         }
